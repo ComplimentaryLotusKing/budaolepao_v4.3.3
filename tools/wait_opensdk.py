@@ -9,6 +9,9 @@ CERT_FILE = os.path.join(HERE, 'official_cert.der')
 TARGET_PROC = 'com.tencent.mobileqq:openSdk'
 TARGET_PKG = 'com.lptiyu.tanke'
 FRIDA_ADDR = '127.0.0.1:27042'
+TARGET_PROC_ALIASES = ('QQ',)
+QQ_PKGS = ('com.tencent.mobileqq', 'com.tencent.tim',
+           'com.tencent.minihd.qq', 'com.tencent.qqlite')
 
 JS = r'''
 const HEX = 'CERT_HEX_PLACEHOLDER';
@@ -82,6 +85,29 @@ def build_script(cert_hex):
     return JS.replace('CERT_HEX_PLACEHOLDER', cert_hex).replace('TARGET_PKG', TARGET_PKG)
 
 
+def is_target_proc(name):
+    if not name:
+        return False
+    return name == TARGET_PROC or name in TARGET_PROC_ALIASES or name.endswith(':openSdk')
+
+
+def frontmost_pid(dev, procs):
+    try:
+        app = dev.get_frontmost_application()
+    except Exception:
+        return None
+    if app is None:
+        return None
+    pid = getattr(app, 'pid', None)
+    if not pid or pid not in procs:
+        return None
+    if getattr(app, 'identifier', '') not in QQ_PKGS:
+        return None
+    if procs[pid] in QQ_PKGS:
+        return None
+    return pid
+
+
 def main():
     if not os.path.exists(CERT_FILE):
         print('缺少证书文件:', CERT_FILE, flush=True)
@@ -95,8 +121,13 @@ def main():
     while True:
         try:
             procs = {p.pid: p.name for p in dev.enumerate_processes()}
-            for pid, name in procs.items():
-                if name != TARGET_PROC or pid in hooked:
+            targets = {pid: name for pid, name in procs.items() if is_target_proc(name)}
+            if not targets:
+                pid = frontmost_pid(dev, procs)
+                if pid is not None:
+                    targets[pid] = procs[pid]
+            for pid, name in targets.items():
+                if pid in hooked:
                     continue
                 try:
                     session = dev.attach(pid)
